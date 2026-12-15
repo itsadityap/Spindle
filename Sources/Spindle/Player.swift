@@ -29,6 +29,11 @@ import Observation
     @ObservationIgnored private var buffer = Data()
     @ObservationIgnored private var hiResKey: String?
     @ObservationIgnored private var failures = 0
+    @ObservationIgnored private var lyricsRev = 0
+    @ObservationIgnored private var savedArtVersion = -1
+    /// True in the screen saver, which only mirrors the app and never writes.
+    @ObservationIgnored private var mirror = false
+    @ObservationIgnored private var pendingSave: DispatchWorkItem?
     @ObservationIgnored private let ci = CIContext()
 
     var trackKey: String { "\(title)\u{1}\(artist)" }
@@ -81,6 +86,10 @@ import Observation
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.start() }
             }
         }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.playing = false  // the saver shouldn't keep "playing" a song once Spindle is gone
+            self?.save()
+        }
         do {
             try p.run()
             process = p
@@ -118,6 +127,7 @@ import Observation
             stamp = .now
         }
         if changed { trackChanged() }
+        scheduleSave()
         if let b = d["artwork"] as? String, let data = Data(base64Encoded: b), let img = NSImage(data: data),
            hiResKey != trackKey {
             setArtwork(img)
@@ -126,7 +136,7 @@ import Observation
 
     private func trackChanged() {
         hiResKey = nil
-        guard hasTrack else { lyrics = .idle; return }
+        guard hasTrack else { setLyrics(.idle); return }
         loadLyrics()
         let key = trackKey, t = title, a = artist
         Task { @MainActor in
@@ -138,11 +148,11 @@ import Observation
     }
 
     func loadLyrics() {
-        lyrics = .loading
+        setLyrics(.loading)
         let key = trackKey, t = title, a = artist, dur = duration
         Task { @MainActor in
             let l = await Lyrics.fetch(title: t, artist: a, duration: dur)
-            if key == self.trackKey { self.lyrics = l }
+            if key == self.trackKey { self.setLyrics(l) }
         }
     }
 
@@ -155,6 +165,7 @@ import Observation
         stamp = .now
         playing.toggle()
         send("cmd 2")
+        scheduleSave()
     }
     func next() { send("cmd 4") }
     func previous() { send("cmd 5") }
@@ -162,6 +173,7 @@ import Observation
         elapsed = t
         stamp = .now
         send("seek \(t)")
+        scheduleSave()
     }
 
     // MARK: Artwork
@@ -190,7 +202,7 @@ import Observation
         return img.0
     }
 
-    private func setArtwork(_ img: NSImage) {
+    func setArtwork(_ img: NSImage) {
         artwork = img
         guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { artVersion += 1; return }
         let src = CIImage(cgImage: cg)
@@ -222,5 +234,98 @@ import Observation
             backdrop = NSImage(cgImage: out, size: NSSize(width: 64, height: 64))
         }
         artVersion += 1
+        scheduleSave()
+    }
+}
+
+// MARK: - Screen-saver handoff
+
+/// What the Spindle screen saver needs to mirror the app. Spindle writes it on every change; the saver
+/// (sandboxed, but allowed to read files) polls it and extrapolates the position like the app does.
+struct Snapshot: Codable {
+    var title, artist, album: String
+    var duration, elapsed, stamp, rate: Double
+    var playing: Bool
+    var lyricsRev: Int
+    var lyricsKind: String
+    var plain: [String]?
+    var lines: [LyricLine]?
+    var artVersion: Int
+    var theme, finish: String
+    var size, offset: Double
+    var blur, glow, tags: Bool
+
+    /// The real home folder, also from inside the saver's sandbox (where NSHomeDirectory() is a container).
+    static let dir = URL(fileURLWithPath: String(cString: getpwuid(getuid())!.pointee.pw_dir))
+        .appendingPathComponent("Library/Application Support/Spindle")
+    static let file = dir.appendingPathComponent("nowplaying.json")
+    static let artwork = dir.appendingPathComponent("artwork.png")
+    static let installedSaver = URL(fileURLWithPath: String(cString: getpwuid(getuid())!.pointee.pw_dir))
+        .appendingPathComponent("Library/Screen Savers/Spindle.saver")
+}
+
+extension Player {
+    private func setLyrics(_ l: LyricsState) {
+        lyrics = l
+        lyricsRev += 1
+        scheduleSave()
+    }
+
+    /// Coalesces bursts of changes into one write, and writes nothing unless the saver is installed.
+    func scheduleSave() {
+        pendingSave?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.save() }
+        pendingSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    func save() {
+        guard !mirror, FileManager.default.fileExists(atPath: Snapshot.installedSaver.path) else { return }
+        let d = UserDefaults.standard
+        var kind = "idle", plain: [String]?, lines: [LyricLine]?
+        switch lyrics {
+        case .idle: kind = "idle"
+        case .loading: kind = "loading"
+        case .missing: kind = "missing"
+        case .plain(let p): kind = "plain"; plain = p
+        case .synced(let l): kind = "synced"; lines = l
+        }
+        let snap = Snapshot(title: title, artist: artist, album: album, duration: duration, elapsed: elapsed,
+                            stamp: stamp.timeIntervalSince1970, rate: rate, playing: playing, lyricsRev: lyricsRev,
+                            lyricsKind: kind, plain: plain, lines: lines, artVersion: artVersion,
+                            theme: d.string(forKey: Pref.theme) ?? "Album", finish: d.string(forKey: Pref.finish) ?? "Tinted",
+                            size: d.object(forKey: Pref.size) as? Double ?? 38, offset: d.double(forKey: Pref.offset),
+                            blur: d.object(forKey: Pref.blur) as? Bool ?? true, glow: d.object(forKey: Pref.glow) as? Bool ?? true,
+                            tags: d.object(forKey: Pref.tags) as? Bool ?? true)
+        try? FileManager.default.createDirectory(at: Snapshot.dir, withIntermediateDirectories: true)
+        if artVersion != savedArtVersion, let art = artwork, let tiff = art.tiffRepresentation,
+           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            try? png.write(to: Snapshot.artwork, options: .atomic)
+            savedArtVersion = artVersion
+        }
+        if let data = try? JSONEncoder().encode(snap) { try? data.write(to: Snapshot.file, options: .atomic) }
+    }
+
+    /// Saver side: mirror a snapshot. Lyrics and artwork are only replaced when they changed.
+    func load(_ s: Snapshot, artwork art: () -> NSImage?) {
+        mirror = true
+        status = nil
+        title = s.title; artist = s.artist; album = s.album
+        duration = s.duration; playing = s.playing; rate = s.rate
+        elapsed = s.elapsed; stamp = Date(timeIntervalSince1970: s.stamp)
+        if s.lyricsRev != lyricsRev {
+            lyricsRev = s.lyricsRev
+            switch s.lyricsKind {
+            case "synced": lyrics = .synced(s.lines ?? [])
+            case "plain": lyrics = .plain(s.plain ?? [])
+            case "missing": lyrics = .missing
+            case "loading": lyrics = .loading
+            default: lyrics = .idle
+            }
+        }
+        if s.artVersion != savedArtVersion, let img = art() {
+            savedArtVersion = s.artVersion
+            setArtwork(img)
+        }
     }
 }

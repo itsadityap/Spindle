@@ -27,6 +27,7 @@ struct SpindleApp: App {
                 .onAppear {
                     player.start()
                     updater.startChecking()
+                    SaverInstall.refreshIfOutdated()
                 }
         }
         .windowStyle(.hiddenTitleBar)
@@ -34,6 +35,10 @@ struct SpindleApp: App {
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { updater.checkFromMenu() }
+                Button("Install Screen Saver…") {
+                    SaverInstall.install()
+                    player.scheduleSave()
+                }
             }
             CommandMenu("Playback") {
                 Button("Play / Pause") { player.toggle() }.keyboardShortcut(.space, modifiers: [])
@@ -46,40 +51,50 @@ struct SpindleApp: App {
     }
 }
 
+/// Copies the screen saver bundled in Spindle.app to ~/Library/Screen Savers.
+enum SaverInstall {
+    static var bundled: URL? { Bundle.main.url(forResource: "Spindle", withExtension: "saver") }
+
+    static func install(quietly: Bool = false) {
+        let dst = Snapshot.installedSaver
+        do {
+            guard let src = bundled else { throw UpdateError("This build of Spindle doesn't include the screen saver.") }
+            try FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: dst.path) { try FileManager.default.removeItem(at: dst) }
+            try FileManager.default.copyItem(at: src, to: dst)
+        } catch {
+            if !quietly { alert("Couldn't install the screen saver", (error as? UpdateError)?.message ?? error.localizedDescription) }
+            return
+        }
+        guard !quietly else { return }
+        alert("Spindle screen saver installed",
+              "Choose Spindle in Screen Saver settings. It shows what Spindle is playing, so keep the app running.\n\n"
+              + "To see it on the lock screen, set “Start Screen Saver when inactive” in Lock Screen settings to less than "
+              + "the display-off time. To start it on demand, set a Hot Corner to Start Screen Saver.")
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.ScreenSaver-Settings.extension")!)
+    }
+
+    /// After an app update, replace an installed saver built from an older version.
+    static func refreshIfOutdated() {
+        let version = { (url: URL) in NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist"))?["CFBundleShortVersionString"] as? String }
+        guard let src = bundled, FileManager.default.fileExists(atPath: Snapshot.installedSaver.path),
+              version(Snapshot.installedSaver) != version(src) else { return }
+        install(quietly: true)
+    }
+
+    private static func alert(_ title: String, _ detail: String) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = detail
+        a.runModal()
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
 }
 
-enum Pref {
-    static let theme = "theme", size = "lyricSize", blur = "blurLines", glow = "wordGlow", tags = "chorusTags"
-    static let finish = "vinylFinish", offset = "lyricOffset", onTop = "onTop"
-}
-
-enum Palette {
-    static let names = ["Album", "Rose", "Aurora", "Ember", "Mono"]
-
-    static func colors(_ name: String, tint: NSColor) -> (NSColor, NSColor) {
-        func rgb(_ r: Double, _ g: Double, _ b: Double) -> NSColor { NSColor(deviceRed: r, green: g, blue: b, alpha: 1) }
-        switch name {
-        case "Rose": return (rgb(1, 0.45, 0.8), rgb(0.68, 0.48, 1))
-        case "Aurora": return (rgb(0.45, 1, 0.8), rgb(0.4, 0.7, 1))
-        case "Ember": return (rgb(1, 0.78, 0.35), rgb(1, 0.38, 0.4))
-        case "Mono": return (.white, rgb(0.8, 0.8, 0.85))
-        default:
-            let t = tint.usingColorSpace(.deviceRGB) ?? tint
-            return (t, NSColor(deviceHue: t.hueComponent, saturation: t.saturationComponent * 0.45, brightness: 1, alpha: 1))
-        }
-    }
-}
-
 enum Tab { case lyrics, styles }
-
-extension TimelineSchedule where Self == PeriodicTimelineSchedule {
-    /// A plain timer. Unlike `.animation`, it doesn't keep a display-link render loop running.
-    static func every(_ interval: Double, while running: Bool) -> PeriodicTimelineSchedule {
-        .periodic(from: .now, by: running ? interval : 3600)
-    }
-}
 
 struct ContentView: View {
     @Environment(Player.self) private var player
@@ -143,24 +158,6 @@ struct WindowConfigurator: NSViewRepresentable {
             w.backgroundColor = .black
             w.level = onTop ? .floating : .normal
         }
-    }
-}
-
-struct Backdrop: View {
-    @Environment(Player.self) private var player
-
-    var body: some View {
-        ZStack {
-            Color(white: 0.05)
-            if let img = player.backdrop {
-                Image(nsImage: img).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
-                    .scaleEffect(1.2).opacity(0.8)
-                    .id(player.artVersion).transition(.opacity)
-            }
-            LinearGradient(colors: [.black.opacity(0.5), .black.opacity(0.62), .black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
-        }
-        .animation(.easeInOut(duration: 1.2), value: player.artVersion)
-        .clipped()
     }
 }
 
@@ -357,62 +354,6 @@ struct SettingsPopover: View {
         }
         .padding(16)
         .frame(width: 320)
-    }
-}
-
-// MARK: - Scrubber
-
-struct Scrubber: View {
-    @Environment(Player.self) private var player
-    @State private var drag: Double?
-    @State private var hover = false
-
-    var body: some View {
-        // Observed reads stay in body (closures below aren't tracked); `now` re-reads on seek/pause.
-        let now = player.position(), playing = player.playing
-        let dur = max(player.duration, 1), spans = player.chorusSpans, tint = Color(nsColor: player.tint)
-        TimelineView(.every(0.5, while: player.animating && drag == nil)) { ctx in
-            let pos = drag ?? (playing ? player.position(at: ctx.date) : now)
-            HStack(spacing: 16) {
-                Text(Self.time(pos)).frame(width: 46, alignment: .leading)
-                GeometryReader { g in
-                    let w = g.size.width, x = w * min(pos / dur, 1)
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.1))
-                        ForEach(spans, id: \.lowerBound) { s in
-                            Capsule().fill(.white.opacity(0.24))
-                                .frame(width: max(3, w * (s.upperBound - s.lowerBound) / dur))
-                                .offset(x: w * s.lowerBound / dur)
-                        }
-                        Capsule().fill(tint).frame(width: x)
-                        Circle().fill(.white).frame(width: 13, height: 13)
-                            .shadow(color: .black.opacity(0.4), radius: 3)
-                            .offset(x: x - 6.5)
-                            .scaleEffect(hover || drag != nil ? 1 : 0.8)
-                    }
-                    .frame(height: hover || drag != nil ? 6 : 4)
-                    .frame(maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 0)
-                        .onChanged { drag = min(max($0.location.x / w, 0), 1) * dur }
-                        .onEnded { _ in
-                            if let d = drag { player.seek(d) }
-                            drag = nil
-                        })
-                }
-                Text(Self.time(player.duration)).frame(width: 46, alignment: .trailing)
-            }
-            .font(.system(size: 12, weight: .medium, design: .monospaced))
-            .foregroundStyle(.white.opacity(0.7))
-        }
-        .opacity(player.hasTrack ? 1 : 0.35)
-        .disabled(!player.hasTrack)
-        .onHover { h in withAnimation(.snappy) { hover = h } }
-    }
-
-    static func time(_ t: Double) -> String {
-        let s = Int(t.rounded(.down))
-        return "\(s / 60):" + String(format: "%02d", s % 60)
     }
 }
 

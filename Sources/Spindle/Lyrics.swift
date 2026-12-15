@@ -1,12 +1,12 @@
 import Foundation
 
-struct Word {
+struct Word: Codable {
     var text: String
     var start: Double
     var end: Double
 }
 
-struct LyricLine: Identifiable {
+struct LyricLine: Identifiable, Codable {
     var id = 0
     var start: Double
     var end: Double

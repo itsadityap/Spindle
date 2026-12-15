@@ -37,6 +37,19 @@ When one is out, an **Update to x.y.z** button appears in the top bar. **Update 
 with `gh`, checks its signature, bundle ID and version, replaces the app and reopens it. If anything goes wrong,
 your current version stays as it was.
 
+## Screen saver (prototype)
+
+**Spindle → Install Screen Saver…** copies `Spindle.saver` (shipped inside the app) to `~/Library/Screen Savers`
+and opens Screen Saver settings: choose **Spindle** there. It shows the same turntable and karaoke lyrics, full screen.
+
+- macOS doesn't let apps draw on the lock screen itself (⌘⌃Q). A screen saver is the supported way to show something
+  over a locked Mac: set **Lock Screen → Start Screen Saver when inactive** to less than the display-off time, or set a
+  **Hot Corner** to Start Screen Saver to start it on demand.
+- Keep Spindle running. The saver runs in Apple's sandboxed screen-saver host, which can't read Now Playing, so Spindle
+  writes a snapshot (track, position, lyrics, style, artwork) to `~/Library/Application Support/Spindle/` on every
+  change, and the saver mirrors it. Spindle only writes it while the saver is installed.
+- App updates refresh an installed saver automatically.
+
 ## Build & run
 
 Needs only the Xcode Command Line Tools (macOS 14+).
