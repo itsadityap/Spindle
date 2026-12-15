@@ -1,0 +1,24 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:Spindle}",
+            "name": "Debug Spindle",
+            "target": "Spindle",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug Spindle"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:Spindle}",
+            "name": "Release Spindle",
+            "target": "Spindle",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release Spindle"
+        }
+    ]
+}
