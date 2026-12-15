@@ -18,9 +18,12 @@ with time-synced, word-by-word karaoke lyrics.
 Needs only the Xcode Command Line Tools (macOS 14+).
 
 ```sh
-./build.sh
+./build.sh                       # universal (Apple Silicon + Intel) build/Spindle.app
 open build/Spindle.app
 build/Spindle.app/Contents/MacOS/Spindle --selftest   # lyrics-parser checks
+
+VERSION=1.0.1 ./build.sh         # release: stamps the version, writes dist/Spindle-1.0.1.zip + .sha256
+swift scripts/make-icon.swift    # regenerates AppIcon.icns
 ```
 
 ## Keys

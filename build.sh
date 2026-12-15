@@ -1,17 +1,37 @@
 #!/bin/bash
-# Builds build/Spindle.app (release). Needs only the Xcode Command Line Tools.
+# Builds build/Spindle.app (release, universal arm64 + x86_64). Needs only the Xcode Command Line Tools.
+#   ./build.sh                 local build
+#   VERSION=1.2.0 ./build.sh   also stamps the version and writes dist/Spindle-1.2.0.zip + .sha256
 set -euo pipefail
 cd "$(dirname "$0")"
-swift build -c release
+VERSION="${VERSION:-}"
+
+# Command Line Tools can't build multi-arch in one go, so build each slice and lipo them.
+for arch in arm64 x86_64; do swift build -c release --arch "$arch"; done
+
 APP=build/Spindle.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/Spindle "$APP/Contents/MacOS/"
+lipo -create .build/arm64-apple-macosx/release/Spindle .build/x86_64-apple-macosx/release/Spindle \
+    -output "$APP/Contents/MacOS/Spindle"
 cp Info.plist "$APP/Contents/"
+if [ -n "$VERSION" ]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" \
+        -c "Set :CFBundleVersion $(git rev-list --count HEAD)" "$APP/Contents/Info.plist"
+fi
 # arm64e: /usr/bin/perl runs arm64e on Apple Silicon and loads this bridge.
-clang -dynamiclib -O2 -fobjc-arc -arch arm64e -arch x86_64 -framework Foundation \
+clang -dynamiclib -O2 -fobjc-arc -arch arm64e -arch x86_64 -mmacosx-version-min=14.0 -framework Foundation \
     Bridge/MRBridge.m -o "$APP/Contents/Resources/libmrbridge.dylib"
 [ -f AppIcon.icns ] && cp AppIcon.icns "$APP/Contents/Resources/"
 codesign --force --sign - "$APP/Contents/Resources/libmrbridge.dylib"
 codesign --force --sign - "$APP"
-echo "Built $APP"
+echo "Built $APP ($(lipo -archs "$APP/Contents/MacOS/Spindle"))"
+
+if [ -n "$VERSION" ]; then
+    mkdir -p dist
+    ZIP="dist/Spindle-$VERSION.zip"
+    rm -f "$ZIP"
+    ditto -c -k --keepParent "$APP" "$ZIP"   # ditto keeps the bundle's signature and metadata intact
+    (cd dist && shasum -a 256 "Spindle-$VERSION.zip" > "Spindle-$VERSION.zip.sha256")
+    echo "Packaged $ZIP"
+fi
