@@ -13,6 +13,30 @@ with time-synced, word-by-word karaoke lyrics.
 - **Cheap**: SwiftUI + Core Animation, no web views. The record spins in the window server,
   and all animation stops when the window is hidden.
 
+## Install
+
+Requires macOS 14 or later (Apple Silicon or Intel) and the [GitHub CLI](https://cli.github.com) logged in
+(`brew install gh && gh auth login`): it installs Spindle and its updates from this private repo.
+
+Quit Spindle first if it's running. The same command works for a first install and a reinstall, and keeps your settings.
+
+```sh
+gh release download --repo itsadityap/Spindle --pattern 'Spindle-*.zip' --clobber -O /tmp/Spindle.zip \
+  && rm -rf /Applications/Spindle.app \
+  && ditto -x -k /tmp/Spindle.zip /Applications \
+  && open /Applications/Spindle.app
+```
+
+Spindle isn't notarized by Apple. A zip downloaded with `gh` opens directly. If you downloaded it in a browser,
+macOS blocks the first launch: open **System Settings → Privacy & Security** and click **Open Anyway**.
+
+### Updates
+
+Spindle checks for a new release when it starts and every 6 hours (or choose **Spindle → Check for Updates…**).
+When one is out, an **Update to x.y.z** button appears in the top bar. **Update and Restart** downloads the release
+with `gh`, checks its signature, bundle ID and version, replaces the app and reopens it. If anything goes wrong,
+your current version stays as it was.
+
 ## Build & run
 
 Needs only the Xcode Command Line Tools (macOS 14+).
@@ -39,3 +63,16 @@ private MediaRemote framework. `Bridge/MRBridge.m` is a tiny dylib that the app 
 `/usr/bin/perl` (Apple-signed). It streams JSON lines to the app and takes commands on stdin.
 This is the same approach as the open-source `mediaremote-adapter`. It relies on private API,
 so a future macOS update could break it.
+
+## Release
+
+1. Commit, then build: `VERSION=x.y.z ./build.sh` writes `dist/Spindle-x.y.z.zip` and its `.sha256`.
+2. Tag and publish. Keep the asset name `Spindle-<version>.zip`: the updater and the install command look for it.
+   ```sh
+   git tag -a vx.y.z -m "Spindle x.y.z" && git push origin main vx.y.z
+   gh release create vx.y.z dist/Spindle-x.y.z.zip dist/Spindle-x.y.z.zip.sha256 --title "Spindle x.y.z" --notes "..."
+   ```
+   Don't mark it as a pre-release: pre-releases are hidden from `releases/latest`, which the updater uses.
+   Everyone running Spindle sees the update within 6 hours.
+
+Anyone who can publish a release in this repo can ship an update, so keep release access tight.

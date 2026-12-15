@@ -5,9 +5,16 @@ import AppKit
 struct SpindleApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var player = Player()
+    @State private var updater = Updater()
 
     init() {
-        if CommandLine.arguments.contains("--selftest") { Lyrics.selfTest(); exit(0) }
+        if CommandLine.arguments.contains("--selftest") {
+            Lyrics.selfTest()
+            precondition(Updater.isNewer("1.0.10", than: "1.0.9") && Updater.isNewer("1.1", than: "1.0.9")
+                         && !Updater.isNewer("1.0.1", than: "1.0.1") && !Updater.isNewer("1.0", than: "1.0.0"), "version compare")
+            print("updater ok")
+            exit(0)
+        }
         signal(SIGPIPE, SIG_IGN)
     }
 
@@ -15,12 +22,19 @@ struct SpindleApp: App {
         Window("Spindle", id: "main") {
             ContentView()
                 .environment(player)
+                .environment(updater)
                 .frame(minWidth: 960, minHeight: 600)
-                .onAppear { player.start() }
+                .onAppear {
+                    player.start()
+                    updater.startChecking()
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1300, height: 780)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { updater.checkFromMenu() }
+            }
             CommandMenu("Playback") {
                 Button("Play / Pause") { player.toggle() }.keyboardShortcut(.space, modifiers: [])
                 Button("Next Track") { player.next() }.keyboardShortcut(.rightArrow, modifiers: .command)
@@ -162,6 +176,7 @@ struct TopBar: View {
             NowPill()
             HStack(spacing: 12) {
                 Spacer()
+                UpdateButton()
                 TabSwitch(tab: $tab)
                 IconButton(symbol: "gearshape", help: "Settings") { settings.toggle() }
                     .popover(isPresented: $settings, arrowEdge: .bottom) { SettingsPopover() }
@@ -174,6 +189,34 @@ struct TopBar: View {
             }
             .padding(.trailing, 18)
         }
+    }
+}
+
+/// Appears only when a newer release is out (or while it installs).
+struct UpdateButton: View {
+    @Environment(Updater.self) private var updater
+
+    var body: some View {
+        Group {
+            if updater.state == .installing {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("Updating…")
+                }
+                .padding(.horizontal, 10)
+            } else if let release = updater.available {
+                Button { updater.confirm(release) } label: {
+                    Label("Update to \(release.version)", systemImage: "arrow.down.circle.fill").padding(.horizontal, 10)
+                }
+                .buttonStyle(.plain)
+                .help("A new version of Spindle is available")
+            }
+        }
+        .font(.system(size: 12, weight: .semibold))
+        .foregroundStyle(.white.opacity(0.9))
+        .frame(height: 28)
+        .background { if updater.state != .idle && updater.state != .checking { Capsule().fill(.white.opacity(0.14)) } }
+        .transition(.opacity)
     }
 }
 
@@ -285,7 +328,8 @@ struct SettingsPopover: View {
             Toggle("Keep window on top", isOn: $onTop)
             Divider()
             HStack {
-                Text("Lyrics: LRCLIB · Art: iTunes").font(.caption).foregroundStyle(.secondary)
+                Text("Spindle \(Updater.currentVersion.map { "v\($0)" } ?? "dev") · Lyrics: LRCLIB · Art: iTunes")
+                    .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Reload lyrics") { player.loadLyrics() }.disabled(!player.hasTrack)
             }
