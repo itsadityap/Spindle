@@ -189,6 +189,26 @@ struct TopBar: View {
             }
             .padding(.trailing, 18)
         }
+        .background(TitleBarArea())
+    }
+}
+
+/// The top bar's empty space behaves like a title bar: drag to move, double-click to zoom
+/// (or whatever System Settings → Desktop & Dock sets for title-bar double-clicks).
+struct TitleBarArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { Area() }
+    func updateNSView(_ v: NSView, context: Context) {}
+
+    final class Area: NSView {
+        override func mouseDown(with event: NSEvent) {
+            guard let window else { return }
+            guard event.clickCount == 2 else { return window.performDrag(with: event) }
+            switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+            case "Minimize": window.performMiniaturize(nil)
+            case "None": break
+            default: window.performZoom(nil)
+            }
+        }
     }
 }
 
