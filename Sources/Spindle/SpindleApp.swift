@@ -75,7 +75,7 @@ struct ContentView: View {
     var body: some View {
         GeometryReader { g in
             VStack(spacing: 0) {
-                TopBar(tab: $tab).frame(height: 34).padding(.top, 9).padding(.bottom, 9)
+                Color.clear.frame(height: 52)
                 HStack(spacing: 0) {
                     Turntable().frame(width: g.size.width * 0.48)
                     ZStack {
@@ -85,6 +85,11 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 Scrubber().padding(.horizontal, 28).frame(height: 46).padding(.bottom, 8)
+            }
+            // Last in the ZStack so it sits above the lyrics ScrollView, which extends under the titlebar
+            // and would otherwise swallow the top bar's clicks.
+            .overlay(alignment: .top) {
+                TopBar(tab: $tab).frame(height: 34).padding(.top, 9)
             }
         }
         .background(Backdrop())
@@ -150,6 +155,7 @@ struct Backdrop: View {
 struct TopBar: View {
     @Binding var tab: Tab
     @State private var settings = false
+    @State private var lastFullScreen = Date.distantPast
 
     var body: some View {
         ZStack {
@@ -159,8 +165,11 @@ struct TopBar: View {
                 TabSwitch(tab: $tab)
                 IconButton(symbol: "gearshape", help: "Settings") { settings.toggle() }
                     .popover(isPresented: $settings, arrowEdge: .bottom) { SettingsPopover() }
-                IconButton(symbol: "arrow.up.left.and.arrow.down.right", help: "Full Screen") {
-                    NSApp.keyWindow?.toggleFullScreen(nil)
+                IconButton(symbol: "arrow.up.left.and.arrow.down.right", help: "Toggle Full Screen") {
+                    // A double-click must not enter and immediately leave full screen.
+                    guard Date().timeIntervalSince(lastFullScreen) > 1 else { return }
+                    lastFullScreen = .now
+                    NSApp.windows.first { $0.isVisible && !($0 is NSPanel) }?.toggleFullScreen(nil)
                 }
             }
             .padding(.trailing, 18)
