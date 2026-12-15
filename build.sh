@@ -7,12 +7,13 @@ cd "$(dirname "$0")"
 VERSION="${VERSION:-}"
 
 # Command Line Tools can't build multi-arch in one go, so build each slice and lipo them.
-for arch in arm64 x86_64; do swift build -c release --arch "$arch"; done
+# Separate scratch dirs: alternating --arch in one .build trips SwiftPM ("command not registered").
+for arch in arm64 x86_64; do swift build -c release --arch "$arch" --scratch-path ".build/$arch"; done
 
 APP=build/Spindle.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-lipo -create .build/arm64-apple-macosx/release/Spindle .build/x86_64-apple-macosx/release/Spindle \
+lipo -create .build/arm64/release/Spindle .build/x86_64/release/Spindle \
     -output "$APP/Contents/MacOS/Spindle"
 cp Info.plist "$APP/Contents/"
 if [ -n "$VERSION" ]; then
