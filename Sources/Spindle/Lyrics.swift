@@ -4,6 +4,8 @@ struct Word: Codable {
     var text: String
     var start: Double
     var end: Double
+    /// Inside parentheses: a background vocal, e.g. "(yeah)".
+    var adlib = false
 }
 
 struct LyricLine: Identifiable, Codable {
@@ -14,6 +16,8 @@ struct LyricLine: Identifiable, Codable {
     var words: [Word] = []
     var chorus = false
     var chorusStart = false
+    /// A chorus run after the first one: "the chorus comes back".
+    var reprise = false
     var isGap: Bool { text.isEmpty }
 }
 
@@ -176,18 +180,31 @@ enum Lyrics {
         }
         var counts: [String: Int] = [:]
         for l in out where !l.isGap { counts[norm(l.text), default: 0] += 1 }
-        var i = 0
+        var i = 0, sawChorus = false
         while i < out.count {
             var j = i
             while j < out.count, !out[j].isGap, counts[norm(out[j].text), default: 0] >= 2 { j += 1 }
             if j - i >= 3 {
-                for k in i..<j { out[k].chorus = true }
+                for k in i..<j { out[k].chorus = true; out[k].reprise = sawChorus }
                 out[i].chorusStart = true
+                sawChorus = true
             }
             i = max(j, i + 1)
         }
-        for k in out.indices { out[k].id = k }
+        for k in out.indices {
+            out[k].id = k
+            markAdlibs(&out[k].words)
+        }
         return out
+    }
+
+    static func markAdlibs(_ words: inout [Word]) {
+        var depth = 0
+        for i in words.indices {
+            let t = words[i].text
+            words[i].adlib = depth > 0 || t.trimmingCharacters(in: .whitespaces).hasPrefix("(")
+            depth = max(depth + t.filter { $0 == "(" }.count - t.filter { $0 == ")" }.count, 0)
+        }
     }
 
     static func norm(_ s: String) -> String {
@@ -246,6 +263,10 @@ enum Lyrics {
             LyricLine(start: Double($0.offset), end: Double($0.offset) + 0.9, text: $0.element)
         } + [LyricLine(start: 30, end: 31, text: "end")])
         precondition(fin.filter(\.chorus).count == 6 && fin.filter(\.chorusStart).count == 2, "chorus")
+        precondition(fin.filter(\.reprise).map(\.text) == ["a", "b", "c"] && fin[4].reprise && !fin[0].reprise, "reprise")
+        var ad = estimateWords(LyricLine(start: 0, end: 4, text: "I'm here (oh yeah) now"))
+        markAdlibs(&ad)
+        precondition(ad.map(\.adlib) == [false, false, true, true, false], "adlibs")
         precondition(fin.contains(where: \.isGap) && fin.map(\.id) == Array(0..<fin.count), "gap + ids")
 
         precondition(cleanTitle("Song (Official Music Video)") == "Song", "title")

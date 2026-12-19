@@ -8,6 +8,7 @@ with time-synced, word-by-word karaoke lyrics.
 - **Lyrics**: [LRCLIB](https://lrclib.net), the free, keyless, open synced-lyrics database.
   Uses real word timings when LRCLIB has them, otherwise estimates them per line.
   Chorus sections are detected (repeated line runs), tagged, and marked on the timeline.
+- **Artist photos** (for that background only) come from Deezer's keyless search API.
 - **Vinyl**: record tinted from the album art, label with curved title text, a tonearm that
   drops on play and tracks song progress. Hi-res covers come from the iTunes Search API.
 - **Cheap**: SwiftUI + Core Animation, no web views. The record spins in the window server,
@@ -66,7 +67,10 @@ swift scripts/make-icon.swift    # regenerates AppIcon.icns
 ## Keys
 
 Space play/pause · ⌘→ / ⌘← next/previous · ⌘R reload lyrics · click a lyric line to jump to it.
-Styles tab: highlight palette, lyric size, vinyl finish, blur/glow/chorus toggles.
+Styles tab: a live preview, six presets plus your own saved looks, nine lyric styles (Poster, Classic, Ship 3D, Fisheye,
+Visual, Terminal, Typewriter, Stack, Vinyl), record colour, sung/singing/upcoming colours, text size, spacing, capitals and font,
+chorus takeover, backgrounds (black, colour, gradient, album art, artist photo, liquid colour) with blur and darken,
+album-matched colours, glow, animation speed, adlib echoes and the highlight band's shape.
 Settings (gear): lyric timing offset, keep window on top.
 
 ## How Now Playing is read

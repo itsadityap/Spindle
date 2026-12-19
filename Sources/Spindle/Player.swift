@@ -11,8 +11,12 @@ import Observation
     var duration = 0.0
     var playing = false
     var artwork: NSImage?
-    var backdrop: NSImage?
     var tint = NSColor.systemIndigo
+    /// The album cover's average colour.
+    var shade = NSColor.black
+    /// Only fetched while an Artist photo background is chosen.
+    var artistPhoto: NSImage?
+    var artistVersion = 0
     var artVersion = 0
     var lyrics = LyricsState.idle
     var status: String?
@@ -31,6 +35,8 @@ import Observation
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var lyricsRev = 0
     @ObservationIgnored private var savedArtVersion = -1
+    @ObservationIgnored private var savedArtistVersion = -1
+    @ObservationIgnored private var artistKey: String?
     /// True in the screen saver, which only mirrors the app and never writes.
     @ObservationIgnored private var mirror = false
     @ObservationIgnored private var pendingSave: DispatchWorkItem?
@@ -112,6 +118,11 @@ import Observation
         status = nil
         let t = d["title"] as? String ?? "", a = d["artist"] as? String ?? ""
         let changed = t != title || a != artist
+        if a != artist, artistPhoto != nil || artistKey != nil {
+            artistPhoto = nil
+            artistKey = nil
+            artistVersion += 1
+        }
         let was = position()
         title = t
         artist = a
@@ -178,6 +189,27 @@ import Observation
 
     // MARK: Artwork
 
+    /// The artist's photo from Deezer's keyless search API. Falls back to the album cover when there's no match.
+    @MainActor func loadArtistPhoto() async {
+        guard !mirror, hasTrack, artistKey != artist else { return }
+        artistKey = artist
+        let name = Lyrics.cleanArtist(artist).components(separatedBy: CharacterSet(charactersIn: ",&")).first?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+        var c = URLComponents(string: "https://api.deezer.com/search/artist")!
+        c.queryItems = [URLQueryItem(name: "q", value: name), URLQueryItem(name: "limit", value: "1")]
+        guard let url = c.url, let res = try? await URLSession.shared.data(from: url),
+              let json = try? JSONSerialization.jsonObject(with: res.0) as? [String: Any],
+              let hit = (json["data"] as? [[String: Any]])?.first,
+              Lyrics.norm(hit["name"] as? String ?? "") == Lyrics.norm(name),
+              let pic = (hit["picture_xl"] as? String).flatMap(URL.init(string:)),
+              !pic.path.contains("/artist//"),  // Deezer's placeholder for artists without a photo
+              let data = try? await URLSession.shared.data(from: pic),
+              let img = NSImage(data: data.0), artistKey == artist else { return }
+        artistPhoto = img
+        artistVersion += 1
+        scheduleSave()
+    }
+
     /// Browsers hand Now Playing a 120 px thumbnail; the iTunes Search API has a 600 px cover.
     static func hiResArtwork(title: String, artist: String) async -> Data? {
         let ca = Lyrics.cleanArtist(artist), ct = Lyrics.cleanTitle(title)
@@ -211,12 +243,14 @@ import Observation
             src.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: px / side, kCIInputAspectRatioKey: 1])
         }
 
-        // Accent: the most vivid cell of an 8×8 thumbnail.
+        // Accent: the most vivid cell of an 8×8 thumbnail. Shade: their average.
         var px = [UInt8](repeating: 0, count: 8 * 8 * 4)
         ci.render(scaled(to: 8), toBitmap: &px, rowBytes: 32, bounds: CGRect(x: 0, y: 0, width: 8, height: 8),
                   format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
         var best = NSColor.white, bestScore = -1.0
+        var sum = [0, 0, 0]
         for i in stride(from: 0, to: px.count, by: 4) {
+            for k in 0..<3 { sum[k] += Int(px[i + k]) }
             let c = NSColor(deviceRed: CGFloat(px[i]) / 255, green: CGFloat(px[i + 1]) / 255, blue: CGFloat(px[i + 2]) / 255, alpha: 1)
             let score = Double(c.saturationComponent * c.brightnessComponent)
             if score > bestScore { bestScore = score; best = c }
@@ -226,13 +260,7 @@ import Observation
             : NSColor(deviceHue: best.hueComponent, saturation: max(best.saturationComponent, 0.5),
                       brightness: max(best.brightnessComponent, 0.9), alpha: 1)
 
-        // Backdrop: a 64 px pre-blurred image; scaling it up is free and stays smooth.
-        let small = scaled(to: 64).clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 5])
-            .cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
-        if let out = ci.createCGImage(small, from: small.extent) {
-            backdrop = NSImage(cgImage: out, size: NSSize(width: 64, height: 64))
-        }
+        shade = NSColor(deviceRed: CGFloat(sum[0]) / 16320, green: CGFloat(sum[1]) / 16320, blue: CGFloat(sum[2]) / 16320, alpha: 1)
         artVersion += 1
         scheduleSave()
     }
@@ -250,16 +278,16 @@ struct Snapshot: Codable {
     var lyricsKind: String
     var plain: [String]?
     var lines: [LyricLine]?
-    var artVersion: Int
-    var theme, finish: String
-    var size, offset: Double
-    var blur, glow, tags: Bool
+    var artVersion, artistVersion: Int
+    var offset: Double
+    var look: Look
 
     /// The real home folder, also from inside the saver's sandbox (where NSHomeDirectory() is a container).
     static let dir = URL(fileURLWithPath: String(cString: getpwuid(getuid())!.pointee.pw_dir))
         .appendingPathComponent("Library/Application Support/Spindle")
     static let file = dir.appendingPathComponent("nowplaying.json")
     static let artwork = dir.appendingPathComponent("artwork.png")
+    static let artistPhoto = dir.appendingPathComponent("artist.png")
     static let installedSaver = URL(fileURLWithPath: String(cString: getpwuid(getuid())!.pointee.pw_dir))
         .appendingPathComponent("Library/Screen Savers/Spindle.saver")
 }
@@ -281,7 +309,6 @@ extension Player {
 
     func save() {
         guard !mirror, FileManager.default.fileExists(atPath: Snapshot.installedSaver.path) else { return }
-        let d = UserDefaults.standard
         var kind = "idle", plain: [String]?, lines: [LyricLine]?
         switch lyrics {
         case .idle: kind = "idle"
@@ -292,22 +319,28 @@ extension Player {
         }
         let snap = Snapshot(title: title, artist: artist, album: album, duration: duration, elapsed: elapsed,
                             stamp: stamp.timeIntervalSince1970, rate: rate, playing: playing, lyricsRev: lyricsRev,
-                            lyricsKind: kind, plain: plain, lines: lines, artVersion: artVersion,
-                            theme: d.string(forKey: Pref.theme) ?? "Album", finish: d.string(forKey: Pref.finish) ?? "Tinted",
-                            size: d.object(forKey: Pref.size) as? Double ?? 38, offset: d.double(forKey: Pref.offset),
-                            blur: d.object(forKey: Pref.blur) as? Bool ?? true, glow: d.object(forKey: Pref.glow) as? Bool ?? true,
-                            tags: d.object(forKey: Pref.tags) as? Bool ?? true)
+                            lyricsKind: kind, plain: plain, lines: lines, artVersion: artVersion, artistVersion: artistVersion,
+                            offset: UserDefaults.standard.double(forKey: Pref.offset), look: Look.stored)
         try? FileManager.default.createDirectory(at: Snapshot.dir, withIntermediateDirectories: true)
-        if artVersion != savedArtVersion, let art = artwork, let tiff = art.tiffRepresentation,
-           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-            try? png.write(to: Snapshot.artwork, options: .atomic)
+        func write(_ img: NSImage?, to url: URL) {
+            guard let tiff = img?.tiffRepresentation,
+                  let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return }
+            try? png.write(to: url, options: .atomic)
+        }
+        if artVersion != savedArtVersion {
+            write(artwork, to: Snapshot.artwork)
             savedArtVersion = artVersion
+        }
+        if artistVersion != savedArtistVersion {
+            if artistPhoto == nil { try? FileManager.default.removeItem(at: Snapshot.artistPhoto) }
+            write(artistPhoto, to: Snapshot.artistPhoto)
+            savedArtistVersion = artistVersion
         }
         if let data = try? JSONEncoder().encode(snap) { try? data.write(to: Snapshot.file, options: .atomic) }
     }
 
     /// Saver side: mirror a snapshot. Lyrics and artwork are only replaced when they changed.
-    func load(_ s: Snapshot, artwork art: () -> NSImage?) {
+    func load(_ s: Snapshot, artwork art: () -> NSImage?, artistPhoto photo: () -> NSImage?) {
         mirror = true
         status = nil
         title = s.title; artist = s.artist; album = s.album
@@ -326,6 +359,11 @@ extension Player {
         if s.artVersion != savedArtVersion, let img = art() {
             savedArtVersion = s.artVersion
             setArtwork(img)
+        }
+        if s.artistVersion != savedArtistVersion {
+            savedArtistVersion = s.artistVersion
+            artistPhoto = photo()
+            artistVersion += 1
         }
     }
 }

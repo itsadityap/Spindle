@@ -6,6 +6,7 @@ import SwiftUI
 @objc(SpindleSaverView)
 final class SpindleSaverView: ScreenSaverView {
     private let player = Player()
+    private let looks = Looks()
     private var host: NSView?
     private var lastModified: Date?
 
@@ -24,7 +25,7 @@ final class SpindleSaverView: ScreenSaverView {
         super.startAnimation()
         poll()
         guard host == nil else { return }
-        let h = NSHostingView(rootView: SaverContent(scale: bounds.height / 900).environment(player))
+        let h = NSHostingView(rootView: SaverContent(scale: bounds.height / 900).environment(player).environment(looks))
         h.frame = bounds
         h.autoresizingMask = [.width, .height]
         addSubview(h)
@@ -55,15 +56,9 @@ final class SpindleSaverView: ScreenSaverView {
               let snap = try? JSONDecoder().decode(Snapshot.self, from: data) else { return }
         lastModified = modified
         // The saver host has its own defaults: copy the app's style so the saver looks the same.
-        let d = UserDefaults.standard
-        d.set(snap.theme, forKey: Pref.theme)
-        d.set(snap.finish, forKey: Pref.finish)
-        d.set(snap.size * max(bounds.height / 900, 0.3), forKey: Pref.size)
-        d.set(snap.offset, forKey: Pref.offset)
-        d.set(snap.blur, forKey: Pref.blur)
-        d.set(snap.glow, forKey: Pref.glow)
-        d.set(snap.tags, forKey: Pref.tags)
-        player.load(snap) { NSImage(contentsOf: Snapshot.artwork) }
+        UserDefaults.standard.set(snap.offset, forKey: Pref.offset)
+        if looks.look != snap.look { looks.look = snap.look }
+        player.load(snap, artwork: { NSImage(contentsOf: Snapshot.artwork) }, artistPhoto: { NSImage(contentsOf: Snapshot.artistPhoto) })
     }
 }
 
@@ -74,10 +69,7 @@ private struct SaverContent: View {
     var body: some View {
         GeometryReader { g in
             VStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    Turntable().frame(width: g.size.width * 0.48)
-                    LyricsPane().padding(.leading, 24 * scale).frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+                Stage(scale: scale)
                 Scrubber().padding(.horizontal, 28 * scale).frame(height: 46).padding(.bottom, 8 * scale)
             }
             .padding(.top, 40 * scale)

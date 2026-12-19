@@ -6,10 +6,12 @@ struct SpindleApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var player = Player()
     @State private var updater = Updater()
+    @State private var looks = Looks()
 
     init() {
         if CommandLine.arguments.contains("--selftest") {
             Lyrics.selfTest()
+            Looks.selfTest()
             precondition(Updater.isNewer("1.0.10", than: "1.0.9") && Updater.isNewer("1.1", than: "1.0.9")
                          && !Updater.isNewer("1.0.1", than: "1.0.1") && !Updater.isNewer("1.0", than: "1.0.0"), "version compare")
             print("updater ok")
@@ -23,6 +25,7 @@ struct SpindleApp: App {
             ContentView()
                 .environment(player)
                 .environment(updater)
+                .environment(looks)
                 .frame(minWidth: 960, minHeight: 600)
                 .onAppear {
                     player.start()
@@ -98,30 +101,26 @@ enum Tab { case lyrics, styles }
 
 struct ContentView: View {
     @Environment(Player.self) private var player
+    @Environment(Looks.self) private var looks
     @AppStorage(Pref.onTop) private var onTop = false
     @State private var tab = Tab.lyrics
 
     var body: some View {
-        GeometryReader { g in
-            VStack(spacing: 0) {
-                Color.clear.frame(height: 52)
-                HStack(spacing: 0) {
-                    Turntable().frame(width: g.size.width * 0.48)
-                    ZStack {
-                        if tab == .lyrics { LyricsPane().transition(.opacity) } else { StylesPane().transition(.opacity) }
-                    }
-                    .padding(.leading, 24)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                Scrubber().padding(.horizontal, 28).frame(height: 46).padding(.bottom, 8)
+        VStack(spacing: 0) {
+            Color.clear.frame(height: 52)
+            ZStack {
+                if tab == .lyrics { Stage().transition(.opacity) } else { StylesPane().transition(.opacity) }
             }
-            // Last in the ZStack so it sits above the lyrics ScrollView, which extends under the titlebar
-            // and would otherwise swallow the top bar's clicks.
-            .overlay(alignment: .top) {
-                TopBar(tab: $tab).frame(height: 34).padding(.top, 9)
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Scrubber().padding(.horizontal, 28).frame(height: 46).padding(.bottom, 8)
+        }
+        // Last in the ZStack so it sits above the lyrics ScrollView, which extends under the titlebar
+        // and would otherwise swallow the top bar's clicks.
+        .overlay(alignment: .top) {
+            TopBar(tab: $tab).frame(height: 34).padding(.top, 9)
         }
         .background(Backdrop())
+        .onChange(of: looks.look) { player.scheduleSave() }
         .background(WindowConfigurator(onTop: onTop) { player.visible = $0 })
         .ignoresSafeArea()
         .preferredColorScheme(.dark)
@@ -174,7 +173,7 @@ struct TopBar: View {
             HStack(spacing: 12) {
                 Spacer()
                 UpdateButton()
-                TabSwitch(tab: $tab)
+                Segmented(selection: $tab, options: [(.lyrics, "Lyrics"), (.styles, "Styles")])
                 IconButton(symbol: "gearshape", help: "Settings") { settings.toggle() }
                     .popover(isPresented: $settings, arrowEdge: .bottom) { SettingsPopover() }
                 IconButton(symbol: "arrow.up.left.and.arrow.down.right", help: "Toggle Full Screen") {
@@ -292,35 +291,37 @@ struct NowPill: View {
     }
 }
 
-struct TabSwitch: View {
-    @Binding var tab: Tab
+/// A row of options with a sliding highlight: the Lyrics/Styles switch and the Styles tab's choices.
+struct Segmented<T: Hashable>: View {
+    @Binding var selection: T
+    let options: [(T, String)]
+    var size: CGFloat = 13
+    var font: ((T) -> Font)? = nil
     @Namespace private var ns
 
     var body: some View {
         HStack(spacing: 2) {
-            item("Lyrics", .lyrics)
-            item("Styles", .styles)
+            ForEach(options.indices, id: \.self) { i in
+                let (value, title) = options[i]
+                Button { withAnimation(.snappy) { selection = value } } label: {
+                    Text(title)
+                        .font(font?(value) ?? .system(size: size, weight: .semibold))
+                        .foregroundStyle(selection == value ? .white : .white.opacity(0.55))
+                        .padding(.horizontal, size * 0.95).frame(height: size * 2)
+                        .background {
+                            if selection == value {
+                                RoundedRectangle(cornerRadius: size * 0.55, style: .continuous).fill(.white.opacity(0.13))
+                                    .matchedGeometryEffect(id: "selection", in: ns)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
         .padding(3)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.black.opacity(0.32)))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.08)))
-    }
-
-    private func item(_ title: String, _ value: Tab) -> some View {
-        Button { withAnimation(.snappy) { tab = value } } label: {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(tab == value ? .white : .white.opacity(0.55))
-                .padding(.horizontal, 12).frame(height: 26)
-                .background {
-                    if tab == value {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.white.opacity(0.13))
-                            .matchedGeometryEffect(id: "tab", in: ns)
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        .background(RoundedRectangle(cornerRadius: size * 0.75, style: .continuous).fill(.black.opacity(0.32)))
+        .overlay(RoundedRectangle(cornerRadius: size * 0.75, style: .continuous).strokeBorder(.white.opacity(0.08)))
     }
 }
 
@@ -357,95 +358,3 @@ struct SettingsPopover: View {
     }
 }
 
-// MARK: - Styles
-
-struct StylesPane: View {
-    @Environment(Player.self) private var player
-    @AppStorage(Pref.theme) private var theme = "Album"
-    @AppStorage(Pref.size) private var size = 38.0
-    @AppStorage(Pref.blur) private var blur = true
-    @AppStorage(Pref.glow) private var glow = true
-    @AppStorage(Pref.tags) private var tags = true
-    @AppStorage(Pref.finish) private var finish = "Tinted"
-
-    var body: some View {
-        let c = Palette.colors(theme, tint: player.tint)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                Text("Styles").font(.system(size: 34, weight: .heavy))
-                section("Highlight") {
-                    HStack(spacing: 18) { ForEach(Palette.names, id: \.self, content: swatch) }
-                }
-                section("Preview") {
-                    PreviewLine(style: LyricStyle(size: size, blur: blur, glow: glow, tags: tags, from: c.0, to: c.1))
-                }
-                section("Lyric size") {
-                    HStack {
-                        Image(systemName: "textformat.size.smaller")
-                        Slider(value: $size, in: 24...60)
-                        Image(systemName: "textformat.size.larger")
-                    }
-                    .frame(maxWidth: 380)
-                }
-                section("Vinyl finish") {
-                    Picker("Vinyl finish", selection: $finish) {
-                        ForEach(["Tinted", "Clear", "Black"], id: \.self) { Text($0) }
-                    }
-                    .pickerStyle(.segmented).labelsHidden().frame(width: 260)
-                }
-                section("Effects") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Toggle("Blur distant lines", isOn: $blur)
-                        Toggle("Glow on sung words", isOn: $glow)
-                        Toggle("Mark chorus sections", isOn: $tags)
-                    }
-                    .toggleStyle(.switch)
-                }
-            }
-            .padding(.vertical, 40)
-            .padding(.trailing, 48)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .scrollIndicators(.never)
-    }
-
-    private func section(_ title: String, @ViewBuilder _ content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title.uppercased()).font(.system(size: 11, weight: .heavy)).tracking(1.4).foregroundStyle(.white.opacity(0.45))
-            content()
-        }
-    }
-
-    private func swatch(_ name: String) -> some View {
-        let c = Palette.colors(name, tint: player.tint)
-        return Button { withAnimation(.snappy) { theme = name } } label: {
-            VStack(spacing: 8) {
-                Circle()
-                    .fill(LinearGradient(colors: [Color(nsColor: c.0), Color(nsColor: c.1)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 42, height: 42)
-                    .padding(4)
-                    .overlay(Circle().strokeBorder(.white.opacity(theme == name ? 0.9 : 0), lineWidth: 2))
-                Text(name).font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(theme == name ? 1 : 0.55))
-            }
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-/// A looping karaoke line so style changes can be judged without music.
-struct PreviewLine: View {
-    let style: LyricStyle
-    private let words = Lyrics.estimateWords(LyricLine(start: 0.3, end: 2.8, text: "Everyone just wait now"))
-
-    var body: some View {
-        TimelineView(.every(1 / 30, while: true)) { ctx in
-            let t = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 4)
-            Flow {
-                ForEach(words.indices, id: \.self) { i in
-                    WordView(word: words[i], pos: t, chorus: false, style: style, hue: Double(i) / Double(words.count - 1))
-                }
-            }
-        }
-        .padding(.vertical, 6)
-    }
-}

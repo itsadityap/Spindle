@@ -4,7 +4,7 @@ import AppKit
 /// Album cover with a vinyl record sliding out from behind it and a tonearm that tracks song progress.
 struct Turntable: View {
     @Environment(Player.self) private var player
-    @AppStorage(Pref.finish) private var finish = "Tinted"
+    @Environment(Looks.self) private var looks
     @State private var disc: CGImage?
 
     var body: some View {
@@ -13,6 +13,7 @@ struct Turntable: View {
         let visible = player.visible
         let art = player.artwork, version = player.artVersion
         let discImage = disc
+        let finish = looks.look.record
         let renderKey = "\(version)|\(finish)|\(player.trackKey)"
         GeometryReader { g in
             let pad: CGFloat = 44
@@ -61,6 +62,7 @@ struct Turntable: View {
     }
 
     @MainActor private func renderDisc(diameter: CGFloat) -> CGImage? {
+        let finish = looks.look.record
         let label = player.hasTrack ? "\(player.title) · \(player.artist) · ".uppercased() : "SPINDLE · NOW PLAYING · "
         let r = ImageRenderer(content: VinylDisc(art: player.artwork, tint: Color(nsColor: player.tint),
                                                  finish: finish, label: label, size: diameter))
@@ -97,14 +99,14 @@ struct Artwork: View {
 struct VinylDisc: View {
     let art: NSImage?
     let tint: Color
-    let finish: String
+    let finish: Look.Record
     let label: String
     let size: CGFloat
 
     var body: some View {
         ZStack {
-            Circle().fill(finish == "Black" ? Color(white: 0.05) : .black.opacity(finish == "Clear" ? 0.2 : 0.62))
-            if finish != "Black" { Circle().fill(tint.opacity(finish == "Clear" ? 0.32 : 0.5)) }
+            Circle().fill(finish == .black ? Color(white: 0.05) : .black.opacity(finish == .clear ? 0.2 : 0.62))
+            if finish != .black { Circle().fill(tint.opacity(finish == .clear ? 0.32 : 0.5)) }
             ForEach(0..<34, id: \.self) { i in
                 Circle()
                     .inset(by: size * (0.025 + Double(i) * 0.0085))

@@ -28,7 +28,7 @@ clang -dynamiclib -O2 -fobjc-arc -arch arm64e -arch x86_64 -mmacosx-version-min=
 # Screen saver: the same SwiftUI views compiled into a Mach-O bundle, shipped inside the app.
 SAVER="$APP/Contents/Resources/Spindle.saver"
 mkdir -p "$SAVER/Contents/MacOS"
-SHARED="Sources/Spindle/Lyrics.swift Sources/Spindle/Player.swift Sources/Spindle/LyricsView.swift Sources/Spindle/Turntable.swift Sources/Spindle/Shared.swift"
+SHARED="Sources/Spindle/Look.swift Sources/Spindle/Lyrics.swift Sources/Spindle/Player.swift Sources/Spindle/LyricsView.swift Sources/Spindle/Turntable.swift Sources/Spindle/Shared.swift"
 for arch in arm64 x86_64; do
     swiftc -O -sdk "$(xcrun --show-sdk-path)" -target "$arch-apple-macos14.0" -module-name SpindleSaver \
         -emit-executable -Xlinker -bundle -o ".build/SpindleSaver-$arch" $SHARED Saver/SpindleSaver.swift -framework ScreenSaver
